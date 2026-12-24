@@ -8,6 +8,7 @@ logic.
 """
 from __future__ import annotations
 
+import copy
 import logging
 import os
 import re
@@ -75,6 +76,26 @@ _TEXTE_LONG = re.compile(
 # chaque prévisionniste. On garde l'adresse, les erreurs, les coûts et la ligne finale de chaque question.
 _RESUME = re.compile(r"(?<!<)<{10,} Summary >{10,}.*?(?:\n[^\S\r\n]*-{80,}\s*(?=URL: |Bot: )|\Z)", re.S)
 
+# Dans ce récapitulatif, les erreurs citent elles aussi la réponse du modèle (vu le 23/12, question 47054).
+_ERREURS_RESUME = re.compile(r"(\n[^\S\n]*Errors: )(?!\[\]\n)(.+?)(?=\n\[détail du rapport|\Z)", re.S)
+_ECHEC_RESUME = re.compile(
+    r"(❌ Exception: \w+ \| Message: )(.*?)(?=\n(?:✅ URL: |❌ Exception: )|\n\nStats for passing reports|\Z)", re.S)
+# Ce qu'une erreur peut montrer. Les bibliothèques y recopient l'invite ou la réponse du modèle sous des formes trop
+# variées pour les retirer une à une : on ne garde donc que ces repères, qui suffisent au diagnostic.
+_ETAPE = re.compile(
+    r"Encountered errors while (?:researching|predicting)|Error while processing question|Exception occurred during forecasting"
+    r"|No JSON found|LLM answer is an empty string|returned no message content|Could not summarize research"
+    r"|only got \d+(?=\. Errors)|minor exceptions occurred|Retrying function \w{1,60}|rejected the '\w{1,30}' parameter")
+_REPERES = (
+    _ETAPE,
+    re.compile(r"https://www\.metaculus\.com/[\w/-]{0,80}questions/\d+"),
+    re.compile(r"\b[A-Za-z_]{1,60}(?:Error|Exception|Timeout)\b"),
+    re.compile(r'(?<=Exception - \{"error":\{)"message":"[^"\n]{1,200}"'),  # refus d'OpenRouter
+    re.compile(r'"code":\s?\d{3}\b|\bHTTP \d{3}\b'),
+    re.compile(r'[\w.-]{1,60}\.py", line \d{1,6}, in [\w<>]{1,60}'),
+)
+_TEXTES_ENTIERS = False  # vrai dans la zone de test seulement, posé par proteger_journal
+
 
 def masquer(texte: Any) -> str:
     """Texte prêt pour le journal public : identifiant de compte caché, commandes de GitHub cassées."""
@@ -87,12 +108,26 @@ def raccourcir(message: str) -> str:
     m = _TEXTE_LONG.match(message)
     if m:
         return f"{m[1]} : [{len(m[2])} caractères, non journalisés]"
-    return _RESUME.sub(lambda r: f"[détail du rapport : {len(r[0])} caractères, non journalisés]\n\n", message)
+    message = _RESUME.sub(lambda r: f"[détail du rapport : {len(r[0])} caractères, non journalisés]\n\n", message)
+    for motif in (_ERREURS_RESUME, _ECHEC_RESUME):
+        message = motif.sub(lambda r: r[1] + reduire(r[2]), message)
+    return message
+
+
+def reduire(erreur: Any) -> str:
+    """Une erreur, sans le texte qu'elle cite : sa taille et ses repères (étape, question, type, code, lignes du code)."""
+    texte = str(erreur)
+    reperes: list[str] = []
+    for motif in _REPERES:
+        vus = list(dict.fromkeys(m[0] for m in motif.finditer(texte)))
+        reperes += vus[-6:]  # les dernières lignes du code sont les plus utiles
+    return " ; ".join([f"[{len(texte)} caractères, non journalisés]", *reperes])
 
 
 class JournalPublic(logging.Formatter):
-    """Enveloppe la mise en forme d'origine. Les avertissements et les erreurs gardent tout leur texte, qui sert
-    au diagnostic. Un défaut du filtre ne doit jamais arrêter le robot : au pire, la ligne sort telle quelle."""
+    """Enveloppe la mise en forme d'origine. Les avertissements et les erreurs des bibliothèques sont réduits à leurs
+    repères ; ceux de main.py, qui ne citent jamais un texte du modèle, restent entiers. Un défaut du filtre ne doit
+    ni arrêter le robot ni laisser passer le texte : la ligne est alors remplacée par un avis."""
 
     def __init__(self, origine: logging.Formatter | None = None, textes_entiers: bool = False) -> None:
         super().__init__()
@@ -100,27 +135,37 @@ class JournalPublic(logging.Formatter):
         self._textes_entiers = textes_entiers
 
     def format(self, record: logging.LogRecord) -> str:
-        texte = self._origine.format(record)
         try:
-            if record.levelno <= logging.INFO and not self._textes_entiers:
-                message = record.getMessage()
-                texte = texte.replace(message, raccourcir(message), 1)
-        except Exception:
-            pass
-        try:
-            return masquer(texte)
-        except Exception:
-            return texte
+            if self._textes_entiers:
+                return masquer(self._origine.format(record))
+            message, copie = record.getMessage(), copy.copy(record)
+            if record.levelno <= logging.INFO:
+                message = raccourcir(message)
+            elif record.name != "__main__":
+                message = reduire(message)
+            if record.exc_info or record.exc_text:
+                trace = record.exc_text or "".join(traceback.format_exception(*record.exc_info))
+                message += "\nTrace : " + reduire(trace)
+            copie.msg, copie.args, copie.exc_info, copie.exc_text = message, None, None, None
+            return masquer(self._origine.format(copie))
+        except Exception as exc:
+            return f"{record.levelname} - [ligne non journalisée : filtre en défaut, {type(exc).__name__}]"
 
 
 def _trace_publique(genre, valeur, trace) -> None:
-    """Dernière erreur du passage (celle qui le fait échouer) : même trace qu'avant, masquée."""
-    print(masquer("".join(traceback.format_exception(genre, valeur, trace))), file=sys.stderr, end="")
+    """Dernière erreur du passage (celle qui le fait échouer) : son type et ses repères, ou tout en zone de test."""
+    try:
+        texte = "".join(traceback.format_exception(genre, valeur, trace))
+        print(masquer(texte if _TEXTES_ENTIERS else f"{genre.__name__} : {reduire(texte)}"), file=sys.stderr)
+    except Exception as exc:
+        print(f"[erreur finale non affichée : filtre en défaut, {type(exc).__name__}]", file=sys.stderr)
 
 
 def proteger_journal(textes_entiers: bool = False) -> None:
     """À appeler une fois, après logging.basicConfig. `textes_entiers` garde la recherche, les raisonnements et
     les prévisions (zone de test seulement) ; l'identifiant de compte reste masqué."""
+    global _TEXTES_ENTIERS
+    _TEXTES_ENTIERS = textes_entiers
     try:
         for nom in (None, "LiteLLM", "LiteLLM Router", "LiteLLM Proxy"):
             for sortie in logging.getLogger(nom).handlers:
@@ -216,9 +261,9 @@ def print_run_summary_banner(
     if exceptions:
         print()
         for exc in exceptions:
-            msg = masquer(exc)
-            if len(msg) > 200:
-                msg = msg[:200] + "..."
+            msg = masquer(exc if _TEXTES_ENTIERS else reduire(exc))
+            if len(msg) > 400:
+                msg = msg[:400] + "..."
             print(f"  ❌ {type(exc).__name__}: {msg}")
 
     print(banner)

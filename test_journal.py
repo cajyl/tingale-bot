@@ -15,7 +15,7 @@ import unittest
 from unittest import mock
 
 import bot_helpers
-from bot_helpers import JournalPublic, masquer, raccourcir
+from bot_helpers import JournalPublic, masquer, raccourcir, reduire
 
 URL = "https://www.metaculus.com/questions/46950"
 COMPTE = "user_2abcDEF3ghiJKL4mnoPQR5stuVW"  # inventé, à la forme de ceux d'OpenRouter
@@ -58,11 +58,41 @@ class Textes(unittest.TestCase):
                         f"ASKNEWS question={URL} statut=ok", "VEILLE lue post=1", "Tournoi : Fall (33121)"):
             self.assertEqual(ligne(logging.INFO, message), "robot - INFO - " + message)
 
-    def test_erreurs_et_avertissements_gardent_leur_texte(self):
-        """L'échec d'un parseur s'explique avec la réponse complète du modèle : on ne la coupe pas."""
-        message = f"Reasoning for URL {URL}: réponse complète que le parseur n'a pas su lire"
-        for niveau in (logging.WARNING, logging.ERROR):
-            self.assertIn(message, ligne(niveau, message))
+    def test_une_erreur_ne_montre_que_ses_reperes(self):
+        """Le 23/12, l'échec d'un parseur a affiché dans un journal public le raisonnement sur une question ouverte."""
+        citations = ("No JSON found in the text. Response in triple backticks was: ```SECRET 0.62```. Input was: ```SECRET```",
+                     "LLM answer is an empty string. The model was x and the prompt was: SECRET", "Output was: SECRET",
+                     "Prediction is less than 0.001, adjusting to 0.001. Value: SECRET", "SECRET\nsur deux lignes ```SECRET")
+        for citation in citations:
+            message = f"Error while processing question url: '{URL}': ValueError - {citation}"
+            for niveau in (logging.WARNING, logging.ERROR):
+                sortie = ligne(niveau, message)
+                for interdit in ("SECRET", "0.62", "0.001"):
+                    self.assertNotIn(interdit, sortie)
+                for repere in (URL, "ValueError", "Error while processing question", f"{len(message)} caractères"):
+                    self.assertIn(repere, sortie)
+
+    def test_un_refus_d_openrouter_reste_lisible(self):
+        sortie = ligne(logging.WARNING, "Encountered errors while researching: ['BadRequestError: litellm.BadRequestError: "
+                       'OpenrouterException - {"error":{"message":"This API key\\\'s spend limit does not cover another tool call",'
+                       '"code":400,"metadata":{"provider_name":null}},"user_id":"%s"}\']' % COMPTE)
+        for repere in ("Encountered errors while researching", "BadRequestError", "spend limit does not cover", '"code":400'):
+            self.assertIn(repere, sortie)
+        self.assertNotIn(COMPTE, sortie)
+
+    def test_erreurs_du_recapitulatif_reduites(self):
+        debut = rapport(URL, "texte").replace("Errors: []", "Errors: ['ValueError: Response was: SECRET']")
+        fin = (f"Bot: Robot\n❌ Exception: RuntimeError | Message: question url: '{URL}2': SECRET\nSECRET encore\n"
+               f"✅ URL: {URL} | Minor Errors: 1\n\nStats for passing reports:\nTotal cost estimated: $0.45\n")
+        sortie = raccourcir("\n" + "-" * 100 + "\n" + debut + fin)
+        self.assertNotIn("SECRET", sortie)
+        for repere in ("ValueError", "RuntimeError", f"{URL}2", "Minor Errors: 1", "Total cost estimated: $0.45"):
+            self.assertIn(repere, sortie)
+
+    def test_les_avertissements_du_robot_restent_entiers(self):
+        fmt = JournalPublic(logging.Formatter("%(levelname)s - %(message)s"))
+        message = f"Garde-fou : {URL} déjà tentée 2 fois sans succès, ignorée."
+        self.assertEqual(fmt.format(logging.LogRecord("__main__", logging.WARNING, "", 0, message, None, None)), "WARNING - " + message)
 
     def test_zone_de_test_garde_ses_textes(self):
         sortie = ligne(logging.INFO, f"Reasoning for URL {URL}: texte entier {COMPTE}", textes_entiers=True)
@@ -86,26 +116,28 @@ class Masque(unittest.TestCase):
         faux = types.ModuleType("forecasting_tools")
         faux.ForecastReport = type("ForecastReport", (), {})
         with mock.patch.dict(sys.modules, {"forecasting_tools": faux}), contextlib.redirect_stdout(io.StringIO()) as sortie:
-            bot_helpers.print_run_summary_banner([ValueError(f"refus {COMPTE}\n::error::x")], will_publish=True)
-        self.assertIn("ValueError: refus user_***", sortie.getvalue())
+            bot_helpers.print_run_summary_banner([ValueError(f"SECRET {COMPTE} {URL}\n::error::x")], will_publish=True)
+        self.assertIn("❌ ValueError: [", sortie.getvalue())
+        self.assertIn(URL, sortie.getvalue())
+        self.assertNotIn("SECRET", sortie.getvalue())
         self.assertNotIn("\n::", sortie.getvalue())
 
 
 class Solidite(unittest.TestCase):
-    def test_un_filtre_casse_laisse_passer_la_ligne_masquee(self):
-        with mock.patch.object(bot_helpers, "raccourcir", side_effect=RuntimeError):
-            self.assertEqual(ligne(logging.INFO, f"message {COMPTE}"), "robot - INFO - message user_***")
+    def test_un_filtre_casse_n_arrete_rien_et_ne_montre_rien(self):
+        for fonction in ("raccourcir", "masquer"):
+            with mock.patch.object(bot_helpers, fonction, side_effect=RuntimeError):
+                self.assertEqual(ligne(logging.INFO, "SECRET"), "INFO - [ligne non journalisée : filtre en défaut, RuntimeError]")
 
     def test_un_texte_bizarre_ne_bloque_pas_le_passage(self):
         """Le filtre tourne pendant les prévisions : son temps doit rester proportionnel à la longueur du texte."""
-        for texte in ("\n" * 20000, "<" * 100000, "<" * 20 + " Summary " + ">" * 20 + "\n" * 20000 + "x"):
+        for texte in ("\n" * 20000, "<" * 100000, "<" * 20 + " Summary " + ">" * 20 + "\n" * 20000 + "x",
+                      "a" * 100000, "a" * 60 + "_" * 100000, "https://www.metaculus.com/" * 5000, "\nErrors: x" * 10000,
+                      "❌ Exception: X | Message: " * 5000):
             debut = time.process_time()
             ligne(logging.INFO, texte)
+            ligne(logging.ERROR, texte)
             self.assertLess(time.process_time() - debut, 1)
-
-    def test_un_masque_casse_laisse_passer_la_ligne(self):
-        with mock.patch.object(bot_helpers, "masquer", side_effect=RuntimeError):
-            self.assertEqual(ligne(logging.INFO, "message"), "robot - INFO - message")
 
     def test_dans_un_vrai_programme(self):
         """Journal, trace d'une erreur journalisée et trace finale : masqués ; le passage échoue comme avant (code 1)."""
@@ -115,15 +147,16 @@ class Solidite(unittest.TestCase):
             "logging.basicConfig(level=logging.INFO, format='%(levelname)s - %(message)s')\n"
             "proteger_journal()\n"
             f"logging.info('Reasoning for URL {URL}: SECRET')\n"
-            f"try:\n    raise ValueError('{COMPTE}')\nexcept ValueError:\n    logging.exception('échec')\n"
-            f"raise RuntimeError('fin {COMPTE}')\n")
+            f"try:\n    raise ValueError('SECRET {COMPTE}')\nexcept ValueError:\n    logging.exception('échec')\n"
+            f"try:\n    raise ValueError('SECRET')\nexcept ValueError as e:\n"
+            f"    raise ExceptionGroup('SECRET', [RuntimeError('SECRET {URL}')]) from e\n")
         r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30,
                            cwd=os.path.dirname(os.path.abspath(__file__)), env={**os.environ, "PYTHONIOENCODING": "utf-8"})
         self.assertEqual(r.returncode, 1)
         self.assertNotIn("SECRET", r.stderr)
         self.assertNotIn(COMPTE, r.stdout + r.stderr)
-        self.assertIn("ValueError: user_***", r.stderr)
-        self.assertIn("RuntimeError: fin user_***", r.stderr)
+        for repere in ("ERROR - [5 caractères, non journalisés]\nTrace : [", "ExceptionGroup : [", "RuntimeError", "ValueError", URL):
+            self.assertIn(repere, r.stderr)
 
 
 if __name__ == "__main__":
