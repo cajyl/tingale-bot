@@ -66,13 +66,14 @@ def silence_noisy_dependencies() -> None:
 # Identifiant de compte renvoyé par OpenRouter dans ses erreurs (« user_ » suivi d'une longue suite avec un chiffre).
 _COMPTE = re.compile(r"user_(?=[A-Za-z0-9]*[0-9])[A-Za-z0-9]{10,}")
 # GitHub lit comme une commande toute ligne qui commence par « :: » (espaces compris) ; le texte vient du web.
-_COMMANDE = re.compile(r"(^|[\r\n])(\s*)::")
+# Les espaces cherchés restent sur la ligne : avec « \s* », 20 000 lignes vides retiendraient le robot 9 secondes.
+_COMMANDE = re.compile(r"(^|[\r\n])([^\S\r\n]*)::")
 # Messages de main.py dont le texte est remplacé par sa taille.
 _TEXTE_LONG = re.compile(
     r"\A(Found Research for URL \S+|Reasoning for URL \S+|Forecasted URL \S+ with prediction):\s(.*)\Z", re.S)
 # Récapitulatif de forecasting-tools (log_report_summary) : prévision finale, prévision et raisonnement de
 # chaque prévisionniste. On garde l'adresse, les erreurs, les coûts et la ligne finale de chaque question.
-_RESUME = re.compile(r"<{10,} Summary >{10,}.*?(?:\n\s*-{80,}\s*(?=URL: |Bot: )|\Z)", re.S)
+_RESUME = re.compile(r"(?<!<)<{10,} Summary >{10,}.*?(?:\n[^\S\r\n]*-{80,}\s*(?=URL: |Bot: )|\Z)", re.S)
 
 
 def masquer(texte: Any) -> str:

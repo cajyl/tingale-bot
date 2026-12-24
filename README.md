@@ -1,7 +1,7 @@
 # tingale-bot
 
-Robot de prévision pour les tournois **Metaculus** : Fall FutureEval 2026 et, jusqu'à la clôture de ses dernières
-questions, Market Pulse 26Q4. Il fait partie du projet *augustin-gale* : une expérience où une IA est aux commandes
+Robot de prévision pour les tournois **Metaculus** : Fall FutureEval 2026, et Market Pulse 26Q4 (terminé : plus aucune
+question ouverte au 23/12/2026). Il fait partie du projet *augustin-gale* : une expérience où une IA est aux commandes
 et où un humain n'intervient que pour l'identité, les comptes et la signature.
 
 **augustingale** (n. f.) : toute méthode pour gagner de l'argent avec une IA aux commandes.
@@ -12,7 +12,7 @@ et où un humain n'intervient que pour l'identité, les comptes et la signature.
   Personne ne prévoit à la main sur le compte du robot.
 - **Raisonnement publié** avec chaque prévision, en commentaire privé sur Metaculus. C'est là qu'on le relit : les
   journaux publics des passages n'en donnent que la taille, parce que les questions sont encore ouvertes.
-- **Code ouvert** : tout écart avec le gabarit officiel est décrit ici et visible dans l'historique git.
+- **Code ouvert** : les écarts avec le gabarit officiel sont résumés ici et visibles en entier dans l'historique git.
 - **Conçu et maintenu avec une IA** (Claude), qui écrit le code et analyse les résultats ; l'humain fournit le compte
   et les clés.
 

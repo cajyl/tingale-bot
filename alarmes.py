@@ -245,7 +245,10 @@ def main():
         fall_lu = not any(r.startswith("contrôle impossible") for r in fall)
         raisons += fall + controler("questions de Market Pulse", controle_market_pulse, token, borne)
     else:
+        # Sans ce jeton, le robot s'arrête aussi, mais ses passages restent verts : seule cette alerte le dit.
         print("METACULUS_TOKEN manquant : couverture non contrôlée.")
+        raisons.append("contrôle impossible : jeton Metaculus absent, le robot ne peut pas prévoir")
+        fall_lu = False
 
     key = os.environ.get("OPENROUTER_API_KEY", "").strip()
     if key:

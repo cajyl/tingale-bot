@@ -174,11 +174,11 @@ class Couverture(unittest.TestCase):
 
 
 class Sortie(unittest.TestCase):
-    def lancer(self, **remplacements):
+    def lancer(self, jeton="j", **remplacements):
         """main() avec des contrôles remplacés ; renvoie (code, contenu de GITHUB_OUTPUT, journal)."""
         with tempfile.TemporaryDirectory() as dossier:
             sortie = os.path.join(dossier, "sortie")
-            env = {"GITHUB_OUTPUT": sortie, "GH_TOKEN": "j", "METACULUS_TOKEN": "j", "OPENROUTER_API_KEY": "j",
+            env = {"GITHUB_OUTPUT": sortie, "GH_TOKEN": "j", "METACULUS_TOKEN": jeton, "OPENROUTER_API_KEY": "j",
                    "DERNIER_RELEVE": "2026-12-13T21:18:07Z", "ESSAI_ALERTE": ""}
             controles = {nom: (lambda *a: []) for nom in ("controle_passages", "controle_abandons", "controle_fall",
                                                           "controle_market_pulse", "controle_solde")}
@@ -203,6 +203,12 @@ class Sortie(unittest.TestCase):
         self.assertIn("contrôle impossible : passages du robot", sortie)
         self.assertIn("solde bas", sortie)
         self.assertNotIn("secret", sortie + journal)
+
+    def test_jeton_metaculus_absent_alerte(self):
+        """Le workflow de prévision s'arrête alors sans échec : aucun autre contrôle ne le verrait."""
+        code, sortie, _ = self.lancer(jeton="")
+        self.assertEqual(code, 1)
+        self.assertIn("jeton Metaculus absent", sortie)
 
     def test_fall_illisible_alerte_et_garde_la_fenetre_ouverte(self):
         def casse(*args):
