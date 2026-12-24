@@ -112,6 +112,20 @@ class Passages(unittest.TestCase):
         with mock.patch.object(alarmes, "github", return_value={"state": "disabled_manually"}):
             self.assertEqual(muet(alarmes.controle_passages, "j", RELEVE_13, RELEVE_14)[0], [])
 
+    def test_long_silence_du_releve_ne_fait_pas_un_faux_arret(self):
+        """GitHub plafonne à 1 000 passages : ceux qu'on ne lit pas ne doivent pas passer pour un trou."""
+        now = en_date("2026-12-24T07:00:00Z")
+        recents = list(reversed(cadence("2026-12-04T00:00:00Z", "2026-12-24T07:00:00Z")))[:1000]
+
+        def github(path, token, params=None):
+            if not params:
+                return {"state": "active"}
+            lus = [r for r in recents if r["created_at"] >= params["created"][2:]]
+            return {"workflow_runs": lus[(params["page"] - 1) * 100:params["page"] * 100]}
+
+        with mock.patch.object(alarmes, "github", github):
+            self.assertEqual(muet(alarmes.controle_passages, "j", en_date("2026-12-07T19:02:05Z"), now)[0], [])
+
     def test_lecture_des_passages_et_phrase(self):
         def github(path, token, params=None):
             return {"workflow_runs": []} if params else {"state": "active"}

@@ -130,6 +130,9 @@ def controle_passages(token, start, now):
     if github(f"/actions/workflows/{WORKFLOW}", token).get("state") == "disabled_manually":
         print("Passages : robot éteint à la main dans GitHub, arrêt non contrôlé")
         return []
+    # GitHub ne rend que les 1 000 passages les plus récents (13 jours) : au-delà d'une semaine sans relevé, on
+    # ne remonte pas plus loin, sinon les passages non lus compteraient comme un arrêt.
+    start = max(start, now - timedelta(days=7))
     runs, page = [], 1
     while page <= 10:  # 100 passages par page, 75 par jour en temps normal
         lot = github(f"/actions/workflows/{WORKFLOW}/runs", token, {
