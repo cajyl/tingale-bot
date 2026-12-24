@@ -252,5 +252,47 @@ class TestVerdict(unittest.TestCase):
         self.assertNotIn("\u2014", text)
 
 
+class TestPartDuHasard(unittest.TestCase):
+    """Bloc de fin de relevé : moyenne avec sa marge, deux pires questions, repères, distance au prix."""
+
+    @staticmethod
+    def ligne(post, kind, points):
+        return {"post": post, "type": kind, "score_data": {"spot_peer_score": points}}
+
+    @staticmethod
+    def entree(nom, ident, score, n, prix=None, exclu=False):
+        return {"user": {"id": ident, "username": nom}, "score": score, "contribution_count": n, "prize": prix, "excluded": exclu}
+
+    def setUp(self):
+        self.rows = [self.ligne(1, "binary", -150.0), self.ligne(2, "binary", -100.0), self.ligne(3, "numeric", 40.0),
+                     self.ligne(4, "multiple_choice", 110.0), self.ligne(5, "discrete", 90.0),
+                     {"post": 6, "type": "binary", "score_data": None}]  # pas encore notée : ne compte pas
+        self.entries = [self.entree("premier", 1, 900.0, 10, 800), self.entree("dernier", 2, 300.0, 10, 50),
+                        self.entree("exclu", 3, 200.0, 10, 60, exclu=True), self.entree("petit", 4, 150.0, 10, 5),
+                        self.entree("metac-claude-opus-5-5-high+asknews", 5, 36.0, 10),
+                        self.entree("metac-agent-claude-opus-5-5", 6, 180.0, 10),
+                        self.entree("robot", 7, -10.0, 5, 0)]
+
+    def test_bloc_complet(self):
+        texte = "\n".join(diagnostic.part_du_hasard(self.rows, self.entries, 7))
+        self.assertIn("Moyenne par question : -2.0 plus ou moins 52.1 (5 questions) : l'écart avec zéro peut venir du seul hasard", texte)
+        self.assertIn("oui/non -250 sur 2 ; chiffres précis 40 sur 1 ; petits nombres 90 sur 1 ; choix multiples 110 sur 1", texte)
+        self.assertIn("Deux pires questions : -250 points (posts 1 et 2) ; total -10, sans elles 240.", texte)
+        self.assertIn("robot -2.0 ; même gabarit, même modèle 3.6 ; agent du même modèle 18.0", texte)
+        self.assertIn("prix de 50 $ aujourd'hui : 310", texte)
+
+    def test_ecart_net(self):
+        rows = [self.ligne(i, "binary", 10.0 + i % 2) for i in range(20)]
+        self.assertIn("dépasse ce que le hasard explique", "\n".join(diagnostic.part_du_hasard(rows)))
+
+    def test_classement_non_lu(self):
+        texte = "\n".join(diagnostic.part_du_hasard(self.rows))
+        self.assertIn("agent du même modèle non lu", texte)
+        self.assertIn("classement non lu", texte)
+
+    def test_trop_peu_de_questions(self):
+        self.assertIn("trop peu", diagnostic.part_du_hasard(self.rows[:2])[-1])
+
+
 if __name__ == "__main__":
     unittest.main()

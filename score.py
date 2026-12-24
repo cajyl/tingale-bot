@@ -27,6 +27,14 @@ PAUSE = 1.0  # secondes entre deux appels
 DEFAULT_TOURNAMENTS = "33121:Fall FutureEval 2026,minibench:MiniBench,market-pulse-26q4:Market Pulse 26Q4"
 STATUSES = ["open", "closed", "resolved", "upcoming"]
 BOT_SINCE = os.environ.get("BOT_SINCE", "2026-10-20")  # entrée du bot en tournoi : mesure de couverture
+FALL = "33121"
+CARNET = "carnet"  # article d'annonce de Metaculus : ce n'est pas une question, on ne le compte nulle part
+# Coût des modèles : estimation affichée chaque jour, sans rien ajouter au robot. Le prix par question est la
+# moyenne des lignes MESURE des journaux, relue le 24/12/2026 sur 122 questions de Fall (0,281 $). À relire si
+# le modèle ou ses tarifs changent.
+COUT_DEPUIS = "2026-11-20"
+COUT_PAR_QUESTION = 0.28
+COUT_REGLE = 0.30  # règle du projet : moyenne à ne pas dépasser
 
 
 def clean(value, limit=90):
@@ -97,6 +105,61 @@ def list_posts(token, tournament, statuses, forecaster_id=None):
     return posts
 
 
+def sous_questions(token, tournament):
+    """Sous-questions des groupes du tournoi (Market Pulse), une par une, avec `prevue`.
+
+    La page d'un groupe passe pour prévue dès qu'UNE de ses sous-questions l'a été : du 14 au 21/12/2026, huit
+    sous-questions abandonnées par le robot ont ainsi été affichées comme prévues. On lit donc `my_forecasts` de
+    chacune, que l'API ne donne qu'avec with_cp=true (aucune valeur de prévision n'est gardée ici).
+    Renvoie None si la lecture échoue ou si le champ manque partout : « illisible » n'est pas « non prévue »."""
+    params = {"tournaments": tournament, "statuses": STATUSES, "limit": 100, "with_cp": "true", "offset": 0}
+    brutes = []
+    try:
+        while True:
+            data = api("/posts/", params, token)
+            results = data.get("results", [])
+            for p in results:
+                brutes += [(p, q) for q in (p.get("group_of_questions") or {}).get("questions") or []]
+            if not data.get("next") or not results:
+                break
+            params["offset"] += len(results)
+    except urllib.error.HTTPError as e:
+        print(f"  (sous-questions de {tournament} : HTTP {e.code})")
+        return None
+    if brutes and not any("my_forecasts" in q for _, q in brutes):
+        print(f"  (sous-questions de {tournament} : champ my_forecasts absent)")
+        return None
+    sorties = []
+    for p, q in brutes:
+        mf = q.get("my_forecasts") or {}
+        open_dt = clean(q.get("open_time") or "", 32)
+        close_dt = clean(q.get("actual_close_time") or q.get("scheduled_close_time") or "", 32)
+        sorties.append({
+            "id": p["id"], "question": q.get("id"),
+            "title": clean(q.get("title") or p.get("title") or ""),
+            "open": open_dt[:10], "close": close_dt[:10],
+            "open_dt": open_dt[:16].replace("T", " "), "close_dt": close_dt[:16].replace("T", " "),
+            "kind": clean(f"sous-question:{q.get('type')}", 40), "status": clean(q.get("status") or "?", 20),
+            "prevue": bool(mf.get("latest") or mf.get("history")),
+        })
+    return sorties
+
+
+def unites(posts, my_ids, subs, statuts):
+    """Ce que le bot doit prévoir, compté un par un : chaque question du tournoi, et chaque sous-question des
+    groupes dont l'état est dans `statuts`. Si les sous-questions sont illisibles (`subs` vaut None), les
+    groupes restent comptés par page, comme avant."""
+    seules = [{**p, "prevue": p["id"] in my_ids} for p in posts if subs is None or p["kind"] != "groupe"]
+    return seules + [q for q in subs or [] if q["status"] in statuts]
+
+
+def ligne_cout(posts_prevus):
+    """Coût cumulé estimé des modèles sur Fall depuis la première mesure (une phrase)."""
+    n = sum(1 for p in posts_prevus if p["open"] >= COUT_DEPUIS)
+    return (f"coût cumulé estimé des modèles depuis le {COUT_DEPUIS} : {n} questions x {COUT_PAR_QUESTION:.2f} $ = "
+            f"{n * COUT_PAR_QUESTION:.0f} $ (prix moyen relu le 24/12/2026 ; règle : {COUT_REGLE:.2f} $ au plus par question)")
+
+
 def project_id(token, tournament):
     """Identifiant numérique du projet (un slug comme « minibench » doit être résolu)."""
     if str(tournament).isdigit():
@@ -143,6 +206,13 @@ def leaderboard(token, tournament):
     return None, []
 
 
+def who(e):
+    """Nom et id de l'entrée, quelle que soit la forme (user imbriqué ou champs à plat)."""
+    u = e.get("user") if isinstance(e.get("user"), dict) else {}
+    return (clean(u.get("username") or e.get("username") or e.get("aggregation_method") or "?", 40),
+            u.get("id") or e.get("user_id"))
+
+
 def prize_view(entries, who, my_id, my_name):
     """Ce que le classement vaut en dollars aujourd'hui : part de prix du bot, barème par rang, et
     bots de Metaculus (« metac- », même gabarit, un modèle chacun) pour comparer les modèles sur
@@ -183,14 +253,17 @@ def main():
 
     lines = [f"## Score du bot `{my_name}`", "", "| Tournoi | Questions | Prévues par le bot | Ouvertes | Ouvertes non prévues | Depuis l'entrée du bot | Rang | Score |",
              "|---|---|---|---|---|---|---|---|"]
+    pied = []  # écrit après le tableau
     spec = os.environ.get("TOURNAMENTS", DEFAULT_TOURNAMENTS)
     for item in spec.split(","):
         key, _, label = item.strip().partition(":")
         label = label or key
         try:
-            all_posts = list_posts(token, key, STATUSES)
-            my_posts = list_posts(token, key, STATUSES, forecaster_id=my_id)
-            open_posts = list_posts(token, key, ["open"])
+            all_posts = [p for p in list_posts(token, key, STATUSES) if p["kind"] != CARNET]
+            my_posts = [p for p in list_posts(token, key, STATUSES, forecaster_id=my_id) if p["kind"] != CARNET]
+            open_posts = [p for p in list_posts(token, key, ["open"]) if p["kind"] != CARNET]
+            # Un appel de plus, et seulement pour un tournoi qui a des groupes (Market Pulse).
+            subs = sous_questions(token, key) if any(p["kind"] == "groupe" for p in all_posts) else []
             score_type, entries = leaderboard(token, key)
         except urllib.error.HTTPError as e:
             print(f"{label} : erreur HTTP {e.code} sur {e.url}")
@@ -199,18 +272,14 @@ def main():
         total, mine = len(all_posts), len(my_posts)
         my_ids = {p["id"] for p in my_posts}
         # Couverture : ce que le bot n'a pas prévu parmi les questions encore ouvertes, et la part
-        # des questions ouvertes depuis son entrée qu'il a effectivement prévues.
-        open_missing = sorted((p for p in open_posts if p["id"] not in my_ids), key=lambda p: p["close"])
-        since = [p for p in all_posts if p["open"] >= BOT_SINCE]
-        since_mine = [p for p in since if p["id"] in my_ids]
-        since_missing = sorted((p for p in since if p["id"] not in my_ids), key=lambda p: p["open_dt"])
+        # des questions ouvertes depuis son entrée qu'il a effectivement prévues. Les sous-questions des
+        # groupes comptent une par une.
+        open_units = unites(open_posts, my_ids, subs, ("open",))
+        open_missing = sorted((p for p in open_units if not p["prevue"]), key=lambda p: p["close"])
+        since = [p for p in unites(all_posts, my_ids, subs, ("open", "closed", "resolved")) if p["open"] >= BOT_SINCE]
+        since_mine = [p for p in since if p["prevue"]]
+        since_missing = sorted((p for p in since if not p["prevue"]), key=lambda p: p["open_dt"])
         rank, score, n = "—", "—", len(entries)
-
-        def who(e):
-            """Nom et id de l'entrée, quelle que soit la forme (user imbriqué ou champs à plat)."""
-            u = e.get("user") if isinstance(e.get("user"), dict) else {}
-            return (clean(u.get("username") or e.get("username") or e.get("aggregation_method") or "?", 40),
-                    u.get("id") or e.get("user_id"))
 
         for i, e in enumerate(entries, 1):
             name, uid = who(e)
@@ -223,8 +292,11 @@ def main():
               + (f" ({score_type})" if score_type else "") + (f" ; classement : {n} entrées" if n else " ; classement non lisible"))
         if my_ids:
             print("  posts prévus : " + ", ".join(str(i) for i in sorted(my_ids)))
-        print(f"  couverture : {len(open_posts)} ouvertes, {len(open_posts) - len(open_missing)} prévues, "
+        print(f"  couverture : {len(open_units)} ouvertes, {len(open_units) - len(open_missing)} prévues, "
               f"{len(open_missing)} non prévues ; ouvertes depuis le {BOT_SINCE} : {len(since)}, dont {len(since_mine)} prévues")
+        if key == FALL:
+            print("  " + ligne_cout(my_posts))
+            pied = ["", "- " + ligne_cout(my_posts)]
         for p in open_missing:
             print(f"    non prévue : {p['id']}  ouverte {p['open']}  ferme {p['close']}  {p['title']}")
         for p in since_missing:
@@ -234,7 +306,7 @@ def main():
             print("  tête de classement : " + " ; ".join(
                 f"{who(e)[0]} {e.get('score', '')}" for e in entries[:5]))
             prize_view(entries, who, my_id, my_name)
-        lines.append(f"| {label} | {total} | {mine} | {len(open_posts)} | {len(open_missing)} | "
+        lines.append(f"| {label} | {total} | {mine} | {len(open_units)} | {len(open_missing)} | "
                      f"{len(since_mine)}/{len(since)} | {rank} | {score} |")
         for p in open_missing:
             lines.append(f"- non prévue : [{p['id']}](https://www.metaculus.com/questions/{p['id']}/) ferme {p['close']} · {p['title']}")
@@ -245,7 +317,7 @@ def main():
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as f:
-            f.write("\n".join(lines) + "\n")
+            f.write("\n".join(lines + pied) + "\n")
     return 0
 
 
