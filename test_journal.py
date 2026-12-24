@@ -99,9 +99,9 @@ class Solidite(unittest.TestCase):
     def test_un_texte_bizarre_ne_bloque_pas_le_passage(self):
         """Le filtre tourne pendant les prévisions : son temps doit rester proportionnel à la longueur du texte."""
         for texte in ("\n" * 20000, "<" * 100000, "<" * 20 + " Summary " + ">" * 20 + "\n" * 20000 + "x"):
-            debut = time.monotonic()
+            debut = time.process_time()
             ligne(logging.INFO, texte)
-            self.assertLess(time.monotonic() - debut, 1)
+            self.assertLess(time.process_time() - debut, 1)
 
     def test_un_masque_casse_laisse_passer_la_ligne(self):
         with mock.patch.object(bot_helpers, "masquer", side_effect=RuntimeError):
