@@ -1,16 +1,18 @@
 """
 Runtime helpers for the template bot: environment validation, startup/result
-banners, and suppression of noisy upstream warnings.
+banners, suppression of noisy upstream warnings, and what the public run log may
+show (`proteger_journal`).
 
 Kept separate from main.py so that file can focus on the bot's forecasting
-logic. main_with_no_framework.py keeps its own inline copies on purpose --
-it's meant to be a single-file reference implementation.
+logic.
 """
 from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
+import traceback
 import warnings
 from typing import Any, Sequence
 
@@ -53,6 +55,79 @@ def silence_noisy_dependencies() -> None:
     litellm_logger = logging.getLogger("LiteLLM")
     litellm_logger.setLevel(logging.WARNING)
     litellm_logger.propagate = False
+
+
+# ---------------------------------------------------------------------------------------------------
+# Journal public (audit du 24/12/2026). Le dépôt est public, donc les journaux des passages aussi, et ils
+# restent en ligne 90 jours : ils montraient la recherche, les raisonnements et les prévisions de questions
+# encore ouvertes. Metaculus garde les commentaires des robots privés jusqu'à la fermeture ; on fait pareil.
+# Seul ce qui est IMPRIMÉ change ici : ni la prévision, ni le commentaire publié, ni les invites.
+# ---------------------------------------------------------------------------------------------------
+# Identifiant de compte renvoyé par OpenRouter dans ses erreurs (« user_ » suivi d'une longue suite avec un chiffre).
+_COMPTE = re.compile(r"user_(?=[A-Za-z0-9]*[0-9])[A-Za-z0-9]{10,}")
+# GitHub lit comme une commande toute ligne qui commence par « :: » (espaces compris) ; le texte vient du web.
+_COMMANDE = re.compile(r"(^|[\r\n])(\s*)::")
+# Messages de main.py dont le texte est remplacé par sa taille.
+_TEXTE_LONG = re.compile(
+    r"\A(Found Research for URL \S+|Reasoning for URL \S+|Forecasted URL \S+ with prediction):\s(.*)\Z", re.S)
+# Récapitulatif de forecasting-tools (log_report_summary) : prévision finale, prévision et raisonnement de
+# chaque prévisionniste. On garde l'adresse, les erreurs, les coûts et la ligne finale de chaque question.
+_RESUME = re.compile(r"<{10,} Summary >{10,}.*?(?:\n\s*-{80,}\s*(?=URL: |Bot: )|\Z)", re.S)
+
+
+def masquer(texte: Any) -> str:
+    """Texte prêt pour le journal public : identifiant de compte caché, commandes de GitHub cassées."""
+    texte = _COMPTE.sub("user_***", str(texte))
+    return _COMMANDE.sub(r"\1\2: :", texte).replace("##[", "# #[")
+
+
+def raccourcir(message: str) -> str:
+    """Remplace par leur taille la recherche, les raisonnements et les prévisions d'une question."""
+    m = _TEXTE_LONG.match(message)
+    if m:
+        return f"{m[1]} : [{len(m[2])} caractères, non journalisés]"
+    return _RESUME.sub(lambda r: f"[détail du rapport : {len(r[0])} caractères, non journalisés]\n\n", message)
+
+
+class JournalPublic(logging.Formatter):
+    """Enveloppe la mise en forme d'origine. Les avertissements et les erreurs gardent tout leur texte, qui sert
+    au diagnostic. Un défaut du filtre ne doit jamais arrêter le robot : au pire, la ligne sort telle quelle."""
+
+    def __init__(self, origine: logging.Formatter | None = None, textes_entiers: bool = False) -> None:
+        super().__init__()
+        self._origine = origine or logging.Formatter()
+        self._textes_entiers = textes_entiers
+
+    def format(self, record: logging.LogRecord) -> str:
+        texte = self._origine.format(record)
+        try:
+            if record.levelno <= logging.INFO and not self._textes_entiers:
+                message = record.getMessage()
+                texte = texte.replace(message, raccourcir(message), 1)
+        except Exception:
+            pass
+        try:
+            return masquer(texte)
+        except Exception:
+            return texte
+
+
+def _trace_publique(genre, valeur, trace) -> None:
+    """Dernière erreur du passage (celle qui le fait échouer) : même trace qu'avant, masquée."""
+    print(masquer("".join(traceback.format_exception(genre, valeur, trace))), file=sys.stderr, end="")
+
+
+def proteger_journal(textes_entiers: bool = False) -> None:
+    """À appeler une fois, après logging.basicConfig. `textes_entiers` garde la recherche, les raisonnements et
+    les prévisions (zone de test seulement) ; l'identifiant de compte reste masqué."""
+    try:
+        for nom in (None, "LiteLLM", "LiteLLM Router", "LiteLLM Proxy"):
+            for sortie in logging.getLogger(nom).handlers:
+                if not isinstance(sortie.formatter, JournalPublic):
+                    sortie.setFormatter(JournalPublic(sortie.formatter, textes_entiers))
+        sys.excepthook = _trace_publique
+    except Exception as exc:
+        print(f"Journal non protégé ({type(exc).__name__})")
 
 
 def check_environment(strict: bool = True) -> None:
@@ -140,7 +215,7 @@ def print_run_summary_banner(
     if exceptions:
         print()
         for exc in exceptions:
-            msg = str(exc)
+            msg = masquer(exc)
             if len(msg) > 200:
                 msg = msg[:200] + "..."
             print(f"  ❌ {type(exc).__name__}: {msg}")
