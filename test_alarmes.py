@@ -204,6 +204,12 @@ class Sortie(unittest.TestCase):
         self.assertIn("solde bas", sortie)
         self.assertNotIn("secret", sortie + journal)
 
+    def test_solde_bas_ou_illisible_alerte(self):
+        for solde, attendu in ((6.12, []), (1.5, ["solde OpenRouter 1.50 $, sous 2.00 $"]),
+                               (None, ["contrôle impossible : solde OpenRouter"])):
+            with mock.patch.object(alarmes, "solde_openrouter", return_value=solde):
+                self.assertEqual(muet(alarmes.controle_solde, "j")[0], attendu)
+
     def test_jeton_metaculus_absent_alerte(self):
         """Le workflow de prévision s'arrête alors sans échec : aucun autre contrôle ne le verrait."""
         code, sortie, _ = self.lancer(jeton="")

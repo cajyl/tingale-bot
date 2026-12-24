@@ -200,7 +200,7 @@ def controle_solde(key):
     solde = solde_openrouter(key)
     if solde is None:
         print("Solde OpenRouter : non lu")
-        return []
+        return ["contrôle impossible : solde OpenRouter"]
     print(f"Solde OpenRouter : {solde:.2f} $ (seuil d'alerte {SEUIL:.2f} $)")
     return [f"solde OpenRouter {solde:.2f} $, sous {SEUIL:.2f} $"] if solde < SEUIL else []
 
