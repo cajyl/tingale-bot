@@ -17,18 +17,19 @@ permissions:
 jobs:
   score:
     runs-on: ubuntu-latest
+    timeout-minutes: 30 # deux minutes d'habitude ; les attentes sur une API saturee peuvent s'ajouter
     permissions:
       contents: read
-      actions: read # lire l'heure du dernier releve reussi, rien d'autre
+      actions: read # lire l'heure du dernier releve reussi et l'historique des passages du robot
     outputs:
       alerte: ${{ steps.alarmes.outputs.alerte }}
       texte: ${{ steps.alarmes.outputs.texte }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - name: Lire le score via l'API
@@ -39,8 +40,10 @@ jobs:
         env:
           METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
         run: python3 -E -s diagnostic.py
+      # Les alarmes se font meme si le score ou le diagnostic a echoue : c'est la qu'on en a besoin.
       - name: Heure du dernier releve reussi
         id: dernier
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -48,9 +51,11 @@ jobs:
                 --status success --limit 1 --json createdAt --jq '.[0].createdAt // empty' || true)
           echo "Dernier releve reussi : ${t:-aucun (fenetre de 24 h)}"
           echo "t=$t" >> "$GITHUB_OUTPUT"
-      - name: Alarmes (couverture de Fall, solde OpenRouter)
+      - name: Alarmes (arret, abandons, couverture des deux tournois, solde OpenRouter)
         id: alarmes
+        if: ${{ !cancelled() }}
         env:
+          GH_TOKEN: ${{ github.token }}
           METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           DERNIER_RELEVE: ${{ steps.dernier.outputs.t }}
@@ -62,8 +67,9 @@ jobs:
   # Hors de main (essai sur une branche), il dit ce qu'il ferait sans rien ecrire.
   alarme:
     needs: score
-    if: needs.score.outputs.alerte == 'true'
+    if: ${{ !cancelled() && needs.score.outputs.alerte == 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       issues: write
     steps:
@@ -83,8 +89,12 @@ jobs:
             echo "$corps"
             exit 0
           fi
+          # Attribuee a cajyl : GitHub n'envoie un mail qu'aux personnes attribuees, mentionnees ou abonnees, et
+          # personne ne l'etait. Un refus d'attribution ne doit jamais empecher l'alerte.
           if [ -n "$num" ]; then
+            gh issue edit "$num" --repo "$GITHUB_REPOSITORY" --add-assignee cajyl || true
             printf '%s\n' "$corps" | gh issue comment "$num" --repo "$GITHUB_REPOSITORY" --body-file -
           else
-            printf '%s\n' "$corps" | gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITRE" --body-file -
+            printf '%s\n' "$corps" | gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITRE" --assignee cajyl --body-file - \
+              || printf '%s\n' "$corps" | gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITRE" --body-file -
           fi
