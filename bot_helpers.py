@@ -60,7 +60,7 @@ def silence_noisy_dependencies() -> None:
 # ---------------------------------------------------------------------------------------------------
 # Journal public (audit du 24/12/2026). Le dépôt est public, donc les journaux des passages aussi, et ils
 # restent en ligne 90 jours : ils montraient la recherche, les raisonnements et les prévisions de questions
-# encore ouvertes. Metaculus garde les commentaires des robots privés jusqu'à la fermeture ; on fait pareil.
+# encore ouvertes, alors que le robot publie ses raisonnements en commentaires privés sur Metaculus.
 # Seul ce qui est IMPRIMÉ change ici : ni la prévision, ni le commentaire publié, ni les invites.
 # ---------------------------------------------------------------------------------------------------
 # Identifiant de compte renvoyé par OpenRouter dans ses erreurs (« user_ » suivi d'une longue suite avec un chiffre).
