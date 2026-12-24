@@ -34,6 +34,9 @@ concurrency:
   cancel-in-progress: false
 
 
+permissions:
+  contents: read
+
 # Daily job to run the simple forecast bot
 jobs:
   forecast_job:
@@ -43,7 +46,9 @@ jobs:
     steps: # sets up the steps that will be run in order
       # setup repository with all necessary dependencies - keep as is
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       # Garde-fou : sans jeton, on s'arrête tout de suite (pas d'installation, pas d'échec bruyant).
       - name: Verifier les secrets
         id: guard
@@ -60,20 +65,21 @@ jobs:
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         if: steps.guard.outputs.skip != 'true'
         with:
           python-version: "3.11"
       - name: Install poetry
         if: steps.guard.outputs.skip != 'true'
-        uses: snok/install-poetry@v1
+        uses: snok/install-poetry@a783c322200f0519c7926aa6faa857c4e23e9263 # v1.4.2
         with:
+          version: "2.5.3" # figee aussi : sans elle, l'action installe la derniere version parue
           virtualenvs-create: true
           virtualenvs-in-project: true
           installer-parallel: true
       - name: Cache des dependances
         if: steps.guard.outputs.skip != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .venv
           key: venv-${{ runner.os }}-py311-${{ hashFiles('poetry.lock') }}

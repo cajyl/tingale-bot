@@ -16,17 +16,17 @@ Usage (variables d'environnement) :
 """
 
 import os
+import statistics
 import sys
 import urllib.error
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from score import api, clean  # noqa: E402
+from score import FALL, api, clean, leaderboard, who  # noqa: E402
 
 # Clé du tournoi passée telle quelle à /posts/?tournaments= (identifiant ou nom court), comme dans
 # score.py : « minibench » y désigne le cycle MiniBench en cours (projet 33169 au 20/11), 33135 le
 # cycle du 02/11, terminé. Un libellé peut contenir espaces et parenthèses, pas de virgule.
-FALL = "33121"
 DEFAULT_TOURNAMENTS = (f"{FALL}:Fall,minibench:MiniBench (cycle en cours),"
                        "33135:MiniBench (cycle du 02/11),market-pulse-26q4:Market Pulse")
 
@@ -324,6 +324,59 @@ def r1_report(rows):
     return out
 
 
+# ---------------------------------------------------------------------------------------------------
+# Part du hasard (audit du 24/12/2026) : un score seul a déjà trompé le projet, qui a relevé sa chance de
+# prix sur trois questions notées. Ce bloc, ajouté en fin de relevé, donne la moyenne avec sa marge.
+# ---------------------------------------------------------------------------------------------------
+TYPES_EN_CLAIR = {"binary": "oui/non", "multiple_choice": "choix multiples", "numeric": "chiffres précis",
+                  "discrete": "petits nombres", "date": "dates"}
+# Robots de Metaculus qui servent de repères : même gabarit et même modèle que le nôtre, puis l'agent du même
+# modèle (plusieurs recherches par question).
+TEMOINS = (("même gabarit, même modèle", "metac-claude-opus-5-5-high+asknews"),
+           ("agent du même modèle", "metac-agent-claude-opus-5-5"))
+PRIX_VISE = 50  # dollars
+
+
+def part_du_hasard(rows, entries=(), my_id=None):
+    """Lignes de texte du bloc. `rows` : lignes du diagnostic pour Fall ; `entries` : classement de Fall."""
+    notes = sorted(((points_of(r), r["post"], r["type"]) for r in rows if points_of(r) is not None), key=lambda t: t[0])
+    n = len(notes)
+    out = ["## Part du hasard (Fall)", ""]
+    if n < 3:
+        return out + [f"- {n} question(s) notée(s) : trop peu pour une moyenne."]
+    valeurs = [p for p, _, _ in notes]
+    moyenne, marge = statistics.mean(valeurs), statistics.stdev(valeurs) / n ** 0.5
+    if abs(moyenne) < 2 * marge:
+        lecture = "l'écart avec zéro peut venir du seul hasard, on ne sait pas si le robot est bon ou mauvais"
+    else:
+        lecture = "l'écart avec zéro dépasse ce que le hasard explique d'ordinaire"
+    out.append(f"- Moyenne par question : {moyenne:.1f} plus ou moins {marge:.1f} ({n} questions) : {lecture}.")
+    par_type = {}
+    for p, _, t in notes:
+        par_type.setdefault(t, []).append(p)
+    out.append("- Total par type : " + " ; ".join(
+        f"{TYPES_EN_CLAIR.get(t, clean(t, 20))} {sum(v):.0f} sur {len(v)}" for t, v in sorted(par_type.items(), key=lambda kv: sum(kv[1]))))
+    pires = notes[:2]
+    out.append(f"- Deux pires questions : {sum(p for p, _, _ in pires):.0f} points (posts {pires[0][1]} et {pires[1][1]}) ; "
+               f"total {sum(valeurs):.0f}, sans elles {sum(valeurs[2:]):.0f}.")
+    reperes = [f"robot {moyenne:.1f}"]
+    for libelle, nom in TEMOINS:
+        e = next((x for x in entries if who(x)[0] == nom), None)
+        if e and isinstance(e.get("score"), (int, float)) and e.get("contribution_count"):
+            reperes.append(f"{libelle} {e['score'] / e['contribution_count']:.1f}")
+        else:
+            reperes.append(f"{libelle} non lu")
+    out.append("- Points par question : " + " ; ".join(reperes))
+    moi = next((e for e in entries if my_id is not None and who(e)[1] == my_id), None)
+    payes = [e["score"] for e in entries if isinstance(e.get("prize"), (int, float)) and e["prize"] >= PRIX_VISE
+             and isinstance(e.get("score"), (int, float)) and not e.get("excluded")]
+    if moi and isinstance(moi.get("score"), (int, float)) and payes:
+        out.append(f"- Points manquants pour un prix de {PRIX_VISE} $ aujourd'hui : {max(0, min(payes) - moi['score']):.0f}")
+    else:
+        out.append(f"- Points manquants pour un prix de {PRIX_VISE} $ : classement non lu")
+    return out
+
+
 def main():
     token = os.environ.get("METACULUS_TOKEN", "").strip()
     if not token:
@@ -386,6 +439,19 @@ def main():
     for line in r1_lines:
         print("  " + line if line else "")
     lines += [""] + r1_lines
+    # Dernier bloc : rien n'est changé au-dessus, pour rester comparable aux anciens relevés.
+    fall = dict(tournaments(os.environ.get("TOURNAMENTS", DEFAULT_TOURNAMENTS))).get(FALL)
+    if fall:
+        print("")
+        try:
+            entries = leaderboard(token, FALL)[1]
+        except Exception as e:  # le classement est un complément : son absence n'arrête pas le relevé
+            print(f"  classement non lu ({type(e).__name__})")
+            entries = []
+        hasard = part_du_hasard([r for r in rows if r["tournament"] == fall], entries, my_id)
+        for line in hasard:
+            print("  " + line if line else "")
+        lines += [""] + hasard
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as fh:

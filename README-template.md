@@ -1,3 +1,8 @@
+> **Note de ce dépôt** : ceci est le mode d'emploi d'origine du gabarit de Metaculus, gardé tel quel. Il décrit aussi
+> `main_with_no_framework.py`, le dossier `integrations/` et le workflow de la Metaculus Cup, retirés ici parce que le
+> robot ne s'en sert pas : les retrouver dans [le dépôt d'origine](https://github.com/Metaculus/metac-bot-template).
+> Le robot tel qu'il tourne est décrit dans [README.md](README.md).
+
 # Simple Metaculus forecasting bot
 This repository contains a simple bot meant to get you started with creating your own bot for the AI Forecasting Tournament. Go to https://www.metaculus.com/futureeval/participate/ for more info and tournament rules (and then go to the  "Getting Started" section of our [resources](https://www.metaculus.com/notebooks/38928/ai-benchmark-resources/#want-to-join-the-ai-forecasting-benchmark) page).
 

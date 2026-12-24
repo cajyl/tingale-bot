@@ -17,6 +17,7 @@ from bot_helpers import (
     check_environment,
     print_run_summary_banner,
     print_startup_banner,
+    proteger_journal,
     silence_noisy_dependencies,
 )
 
@@ -1025,6 +1026,9 @@ if __name__ == "__main__":
             parser.error("--max-questions, --effort et --predictions sont réservées au mode test_questions.")
     run_mode: Literal["tournament", "metaculus_cup", "test_questions"] = args.mode
 
+    # Journal public : change seulement ce qui est imprimé, jamais une prévision ni un commentaire publié. La zone
+    # de test garde ses textes entiers : elle sert à relire le robot.
+    proteger_journal(textes_entiers=run_mode == "test_questions")
     check_environment(strict=True)
     publish_to_metaculus = not args.no_publish
     print_startup_banner(run_mode, will_publish=publish_to_metaculus)
